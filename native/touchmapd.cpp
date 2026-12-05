@@ -61,8 +61,7 @@ bool createVirtual(Device& d,int u){
   if(ioctl(u,UI_SET_ABSBIT,k)<0)return false;uinput_abs_setup a{};a.code=k;a.absinfo=d.info[k];if(k==ABS_MT_SLOT)a.absinfo.value=0;
   if(ioctl(u,UI_ABS_SETUP,&a)<0)return false;
  }
- if(ioctl(u,UI_SET_EVBIT,EV_KEY)<0||ioctl(u,UI_SET_KEYBIT,BTN_TOUCH)<0)return false;
- for(int k=0;k<=KEY_MAX;k++)if(bit(d.keys,k)&&allowedKey(k)&&ioctl(u,UI_SET_KEYBIT,k)<0)return false;
+ bool keyType=false;for(int k=0;k<=KEY_MAX;k++)if(bit(d.keys,k)&&allowedKey(k)){if(!keyType){if(ioctl(u,UI_SET_EVBIT,EV_KEY)<0)return false;keyType=true;}if(ioctl(u,UI_SET_KEYBIT,k)<0)return false;}
  uinput_setup setup{};setup.id.bustype=BUS_VIRTUAL;setup.id.vendor=0x746d;setup.id.product=0x0200;setup.id.version=1;strncpy(setup.name,VNAME,sizeof(setup.name)-1);
  return ioctl(u,UI_DEV_SETUP,&setup)>=0&&ioctl(u,UI_DEV_CREATE)>=0;
 }

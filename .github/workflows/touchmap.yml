@@ -25,6 +25,15 @@ jobs:
           g++ -std=c++17 -O2 -Wall -Wextra -Werror native/tests.cpp -o /tmp/touchmap-tests
           /tmp/touchmap-tests
           g++ -std=c++17 -O2 -Wall -Wextra native/touchmapd.cpp -o /tmp/touchmapd
+      - name: Linux kernel integration test
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra native/kernel_test.cpp -o /tmp/touchmap-kernel-tests
+          sudo modprobe uinput || true
+          if [ -c /dev/uinput ]; then
+            sudo /tmp/touchmap-kernel-tests /tmp/touchmapd
+          else
+            echo "::warning::Linux kernel test not available: /dev/uinput missing"
+          fi
       - name: Build ARM64 native input backend
         run: |
           sdkmanager --install "ndk;27.2.12479018"

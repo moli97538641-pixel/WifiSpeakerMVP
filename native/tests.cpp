@@ -34,6 +34,9 @@ int main(){
  Remapper land({0,999},{0,1999},10);land.map={2000,1000,1,100,100,300,300,1500,500,true};Sink ls;
  check(land,ls,{a(ABS_MT_TRACKING_ID,42),a(ABS_MT_POSITION_X,800),a(ABS_MT_POSITION_Y,200),syn()});assert(ls.s[0].x==499&&ls.s[0].y==1500);
  check(land,ls,{a(ABS_MT_POSITION_X,850),syn()});assert(ls.s[0].x==549&&ls.s[0].y==1500);
+ // A release and new contact within one hardware frame keeps the new tracking ID.
+ check(r,s,{a(ABS_MT_TRACKING_ID,-1),a(ABS_MT_TRACKING_ID,16),a(ABS_MT_POSITION_X,800),a(ABS_MT_POSITION_Y,200),syn()});
+ assert(s.s[2].id==16&&s.s[2].x==800&&s.s[2].y==200);
  // Coordinates clamp at physical range; invalid slot and SYN_DROPPED fail closed.
  check(land,ls,{a(ABS_MT_POSITION_X,999),a(ABS_MT_POSITION_Y,1999),syn()});assert(ls.s[0].y==1999);
  std::vector<E> out;assert(!land.frame({a(ABS_MT_SLOT,99),syn()},out));

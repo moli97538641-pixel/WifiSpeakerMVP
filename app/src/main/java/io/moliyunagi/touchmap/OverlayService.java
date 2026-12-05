@@ -21,7 +21,10 @@ public final class OverlayService extends Service {
  boolean wanted=false,prepared=false,engineActive=false,preparing=false,trialActive=false;
  int generation=0,virtualId=-1;String engineStatus="未启用";
  final BroadcastReceiver screenReceiver=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){if(Intent.ACTION_SCREEN_OFF.equals(i.getAction())){wanted=false;stopBackend();mode="show";render();}}};
- final Runnable heartbeat=new Runnable(){public void run(){if(!running||!prepared)return;final int token=generation;ITouch r=remote;if(r==null){backendFailed("Shizuku 连接断开");return;}tasks.post(()->{String result=call(r,"H");main.post(()->{if(token!=generation||!prepared)return;if(!"OK".equals(result)){backendFailed(result);return;}main.postDelayed(this,900);});});}};
+ final Runnable heartbeat=new Runnable(){public void run(){if(!running||!prepared)return;
+ if(virtualId>=0){InputDevice d=InputDevice.getDevice(virtualId);if(d==null||!"TouchMap virtual touch".equals(d.getName())){backendFailed("虚拟触摸屏已断开");return;}}
+ PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);if(pm!=null&&!pm.isInteractive()){wanted=false;stopBackend();mode="show";render();return;}
+ final int token=generation;ITouch r=remote;if(r==null){backendFailed("Shizuku 连接断开");return;}tasks.post(()->{String result=call(r,"H");main.post(()->{if(token!=generation||!prepared)return;if(!"OK".equals(result)){backendFailed(result);return;}main.postDelayed(this,900);});});}};
 
  final Shizuku.OnBinderDeadListener dead=()->main.post(()->{remote=null;bound=false;toast("Shizuku 已断开，请重新启动");stopSelf();});
  final ServiceConnection conn=new ServiceConnection(){public void onServiceConnected(ComponentName n,IBinder b){remote=ITouch.Stub.asInterface(b);main.post(()->{if(running&&wanted&&"show".equals(mode))beginBackend();});}public void onServiceDisconnected(ComponentName n){remote=null;main.post(()->{if(running)backendFailed("Shizuku 转发服务断开");});}};

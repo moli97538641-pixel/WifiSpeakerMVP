@@ -34,7 +34,7 @@ public:
    if(e.code==ABS_MT_SLOT){if(e.value<0||e.value>=n)return false;cur=e.value;continue;}
    auto &s=slots[cur];
    if(e.code==ABS_MT_TRACKING_ID){
-    if(++s.changes>1)return false;
+    ++s.changes;
     s.id=e.value;s.fresh=e.value>=0;s.dx=s.dy=0;s.changed|=s.fresh;
    }else if(e.code==ABS_MT_POSITION_X){s.x=e.value;s.changed=true;}
    else if(e.code==ABS_MT_POSITION_Y){s.y=e.value;s.changed=true;}
