@@ -25,4 +25,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: TouchMap-v1.1
-          path: TouchMap.apk
+          path: TouchMap-v1.1.apk
+          if-no-files-found: error
