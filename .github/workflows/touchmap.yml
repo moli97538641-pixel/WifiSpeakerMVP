@@ -1,7 +1,7 @@
-name: Build TouchMap APK
+name: Build and test TouchMap v2
 on:
   push:
-    branches: [touchmap-apk-build]
+    branches: [touchmap-v2]
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,10 +20,24 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools platforms;android-35 build-tools;35.0.0"
+      - name: Native host regression tests
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror native/tests.cpp -o /tmp/touchmap-tests
+          /tmp/touchmap-tests
+          g++ -std=c++17 -O2 -Wall -Wextra native/touchmapd.cpp -o /tmp/touchmapd
+      - name: Build ARM64 native input backend
+        run: |
+          sdkmanager --install "ndk;27.2.12479018"
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          "$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang++" -std=c++17 -O2 -fPIE -pie -static-libstdc++ -Wall -Wextra native/touchmapd.cpp -o app/src/main/jniLibs/arm64-v8a/libtouchmapd.so
       - run: gradle --no-daemon :app:assembleDebug
-      - run: cp app/build/outputs/apk/debug/app-debug.apk TouchMap-v1.1.apk
+      - name: Verify packaged APK
+        run: |
+          unzip -t app/build/outputs/apk/debug/app-debug.apk
+          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep 'lib/arm64-v8a/libtouchmapd.so'
+      - run: cp app/build/outputs/apk/debug/app-debug.apk TouchMap-v2.0.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: TouchMap-v1.1
-          path: TouchMap-v1.1.apk
+          name: TouchMap-v2.0
+          path: TouchMap-v2.0.apk
           if-no-files-found: error

@@ -1,42 +1,48 @@
 package io.moliyunagi.touchmap;
 import android.os.SystemClock;
-import android.view.InputEvent;
-import android.view.InputDevice;
-import android.view.MotionEvent;
-import java.lang.reflect.Method;
-
+import java.io.*;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.concurrent.TimeUnit;
 public final class Injector extends ITouch.Stub {
- private Object manager;
- private Method inject;
- public Injector() {}
- private void init() throws Exception {
-  if (inject != null) return;
-  Exception last=null;
-  for(String n:new String[]{"android.hardware.input.InputManagerGlobal","android.hardware.input.InputManager"}) {
-   try {
-    Class<?> c=Class.forName(n);
-    Method get=c.getDeclaredMethod("getInstance");get.setAccessible(true);
-    Object m=get.invoke(null);
-    Method f=c.getMethod("injectInputEvent",InputEvent.class,int.class);f.setAccessible(true);
-    manager=m;inject=f;return;
-   } catch(Exception e){last=e;}
+ private Process child;
+ private BufferedWriter input;
+ private BufferedReader output;
+ public Injector(){}
+ private String read(long timeout) throws Exception {
+  long end=SystemClock.elapsedRealtime()+timeout;
+  while(SystemClock.elapsedRealtime()<end){
+   if(output.ready()){String s=output.readLine();return s==null?"ERROR 转发进程退出":s;}
+   if(child==null||!child.isAlive())return "ERROR 转发进程退出";
+   SystemClock.sleep(15);
   }
-  throw last;
+  return "ERROR 转发进程响应超时";
  }
- @Override public synchronized boolean tap(float x,float y) {
-  if (!Float.isFinite(x)||!Float.isFinite(y)||x<0||y<0) return false;
-  MotionEvent down=null,up=null;
-  try {
-   init();
-   long t=SystemClock.uptimeMillis();
-   down=MotionEvent.obtain(t,t,MotionEvent.ACTION_DOWN,x,y,0);
-   up=MotionEvent.obtain(t,t,MotionEvent.ACTION_UP,x,y,0);
-   down.setSource(InputDevice.SOURCE_TOUCHSCREEN);up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-   boolean a=Boolean.TRUE.equals(inject.invoke(manager,down,0));
-   boolean b=Boolean.TRUE.equals(inject.invoke(manager,up,0));
-   return a&&b;
-  }catch(Throwable e){android.util.Log.e("TouchMap","Injection failed",e);return false;}
-  finally{if(down!=null)down.recycle();if(up!=null)up.recycle();}
+ private void send(String s)throws IOException {input.write(s);input.newLine();input.flush();}
+ private void stop(){Process p=child;try{if(p!=null&&p.isAlive()){send("S");if(!p.waitFor(400,TimeUnit.MILLISECONDS)){p.destroy();if(!p.waitFor(400,TimeUnit.MILLISECONDS))p.destroyForcibly();}}}catch(Throwable e){if(p!=null)p.destroyForcibly();}finally{try{if(input!=null)input.close();}catch(Exception ignored){}try{if(output!=null)output.close();}catch(Exception ignored){}child=null;input=null;output=null;}}
+ @Override public synchronized String prepare(String path,int[] params){
+  stop();
+  File temp=null;
+  try{
+   if(path==null||!path.startsWith("/data/app/")||!path.endsWith("/libtouchmapd.so")||params==null||params.length!=9)return "ERROR 安装路径或参数无效";
+   temp=File.createTempFile("touchmap-", ".bin",new File("/data/local/tmp"));
+   Files.copy(new File(path).toPath(),temp.toPath(),StandardCopyOption.REPLACE_EXISTING);
+   if(!temp.setExecutable(true,true))throw new IOException("不能设置执行权限");
+   ArrayList<String> args=new ArrayList<>();args.add(temp.getAbsolutePath());for(int v:params)args.add(Integer.toString(v));
+   child=new ProcessBuilder(args).redirectErrorStream(true).start();
+   input=new BufferedWriter(new OutputStreamWriter(child.getOutputStream(),"UTF-8"));
+   output=new BufferedReader(new InputStreamReader(child.getInputStream(),"UTF-8"));
+   String r=read(5000);if(!"READY".equals(r))stop();return r;
+  }catch(Throwable e){stop();return "ERROR "+e.getClass().getSimpleName()+"："+e.getMessage();}finally{if(temp!=null)temp.delete();}
  }
- @Override public void destroy(){System.exit(0);}
+ @Override public synchronized String command(String cmd){
+  if("S".equals(cmd)){stop();return "OK";}
+  if(child==null||!child.isAlive()){String s="ERROR 转发进程已结束";try{if(output!=null&&output.ready()){String l=output.readLine();if(l!=null)s=l;}}catch(Exception ignored){}stop();return s;}
+  try{
+   if(cmd==null||cmd.length()>256||cmd.contains("\n")||cmd.contains("\r"))return "ERROR 无效控制命令";
+   send(cmd);if("H".equals(cmd))return "OK";String r=read(2500);if(r.startsWith("ERROR"))stop();return r;
+  }catch(Throwable e){stop();return "ERROR "+e.getMessage();}
+ }
+ @Override public synchronized void destroy(){stop();System.exit(0);}
 }

@@ -1,5 +1,6 @@
 package io.moliyunagi.touchmap;
 interface ITouch {
- boolean tap(float x, float y) = 0;
+ String prepare(String libraryPath, in int[] params) = 0;
+ String command(String command) = 1;
  void destroy() = 16777114;
 }

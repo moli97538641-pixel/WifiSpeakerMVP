@@ -29,7 +29,7 @@ public final class MainActivity extends Activity {
   button(root,"打开悬浮设置",()->start("settings",true));
   button(root,"停止映射",()->{stopService(new Intent(this,OverlayService.class));refresh();});
   button(root,"后台运行设置",()->{try{PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);if(pm.isIgnoringBatteryOptimizations(getPackageName()))startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));else startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,Uri.parse("package:"+getPackageName())));}catch(Exception e){startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName())));}});
-  label(root,"启动后，点屏幕上的齿轮即可在当前应用内设置。横竖屏独立保存，未配置的方向也会显示设置入口。");
+  label(root,"启动后，通过悬浮齿轮配置映射。首次启用时需完成安全试运行；锁屏会释放实体触摸屏。横竖屏独立保存。");
   Shizuku.addRequestPermissionResultListener(permission);Shizuku.addBinderReceivedListenerSticky(received);Shizuku.addBinderDeadListener(dead);
   if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},2);
  }
