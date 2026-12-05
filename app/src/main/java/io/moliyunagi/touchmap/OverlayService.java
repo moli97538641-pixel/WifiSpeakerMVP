@@ -23,9 +23,9 @@ public final class OverlayService extends Service {
  volatile int generation=0,virtualId=-1;
  String engineStatus="未启用";
  int reconnectAttempts=0, recoveryAttempts=0;
+ int missingDeviceChecks=0;
  static final String RESUME="resume_mapping";
- volatile long uiPulse=0;
- final Runnable pulse=new Runnable(){public void run(){if(!running)return;uiPulse=SystemClock.elapsedRealtime();main.postDelayed(this,500);}};
+ final IBinder sessionOwner=new Binder();
  final Runnable retryBind=()->{if(running&&wanted&&remote==null)bindBackend();};
  final Shizuku.OnBinderReceivedListener received=()->main.post(()->{if(running&&remote==null&&!bound){reconnectAttempts=0;bindBackend();}});
  void setWanted(boolean value){wanted=value;cfg.p.edit().putBoolean(RESUME,value).commit();}
@@ -39,16 +39,16 @@ public final class OverlayService extends Service {
  final Runnable heartbeat=new Runnable(){public void run(){
   if(!running||!prepared)return;
   int token=generation;ITouch r=remote;
-  // Control heartbeats run on the worker, not in the UI message queue.
-  // A genuinely stalled UI still releases the physical input device.
-  if(SystemClock.elapsedRealtime()-uiPulse>3000){main.post(()->{if(token==generation)backendFailed("界面长时间无响应，已安全释放触控");});return;}
+  // The worker owns the heartbeat. UI stalls alone must not stop input.
   PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);
   if(pm==null||!pm.isInteractive()){if(r!=null)call(r,"S");main.post(()->{if(token==generation){setWanted(false);stopBackend();mode="show";render();}});return;}
-  if(virtualId>=0){InputDevice d=InputDevice.getDevice(virtualId);if(d==null||!"TouchMap virtual touch".equals(d.getName())){main.post(()->{if(token==generation)recoverBackend("转发进程已结束：虚拟触摸屏已断开");});return;}}
+  // A transient device enumeration miss is not a reason to stop the native process.
+  // The pipe/owner death and native device error paths provide authoritative liveness.
+  if(virtualId>=0){InputDevice d=InputDevice.getDevice(virtualId);if(d==null||!"TouchMap virtual touch".equals(d.getName())){if(++missingDeviceChecks>=3){if(r!=null)call(r,"S");main.post(()->{if(token==generation)recoverBackend("转发进程已结束：虚拟触摸屏已断开");});return;}}else missingDeviceChecks=0;}else missingDeviceChecks=0;
   String result=r==null?"ERROR Shizuku 连接断开":call(r,"H");
   if(!running||token!=generation||!prepared)return;
   if(!"OK".equals(result)){main.post(()->{if(token==generation)recoverBackend(result);});return;}
-  tasks.postDelayed(this,800);
+  tasks.postDelayed(this,1000);
  }};
  final Shizuku.OnBinderDeadListener dead=()->main.post(()->{if(!running)return;boolean resume=wanted;remote=null;bound=false;stopBackend();wanted=resume;engineStatus="Shizuku 已断开";record(engineStatus);mode="show";render();scheduleReconnect();});
  final ServiceConnection conn=new ServiceConnection(){public void onServiceConnected(ComponentName n,IBinder b){remote=ITouch.Stub.asInterface(b);main.post(()->{if(!running)return;reconnectAttempts=0;main.removeCallbacks(retryBind);if(wanted&&"show".equals(mode)&&unlocked())beginBackend();});}public void onServiceDisconnected(ComponentName n){remote=null;main.post(()->{if(!running)return;boolean resume=wanted;try{if(bound)Shizuku.unbindUserService(args,this,false);}catch(Throwable ignored){}bound=false;stopBackend();wanted=resume;engineStatus="转发服务断开，尝试恢复";record(engineStatus);mode="show";render();scheduleReconnect();});}};
@@ -62,10 +62,9 @@ public final class OverlayService extends Service {
   PendingIntent open=PendingIntent.getService(this,1,new Intent(this,OverlayService.class).setAction("settings"),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
   PendingIntent stop=PendingIntent.getService(this,2,new Intent(this,OverlayService.class).setAction("stop"),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
   Notification n=new Notification.Builder(this,"mapping").setSmallIcon(io.moliyunagi.touchmap.R.drawable.ic_map).setContentTitle("触控映射运行中").setContentText("点击打开设置").setContentIntent(open).setOngoing(true).addAction(new Notification.Action.Builder(null,"停止",stop).build()).build();startForeground(1,n);
-  args=new Shizuku.UserServiceArgs(new ComponentName(this,Injector.class)).processNameSuffix("injector").daemon(false).version(4);
+  args=new Shizuku.UserServiceArgs(new ComponentName(this,Injector.class)).processNameSuffix("injector").daemon(false).version(5);
   displays=(DisplayManager)getSystemService(DISPLAY_SERVICE);displays.registerDisplayListener(displayListener,main);
   if(Build.VERSION.SDK_INT>=33)registerReceiver(screenReceiver,new IntentFilter(Intent.ACTION_SCREEN_OFF),Context.RECEIVER_NOT_EXPORTED);else registerReceiver(screenReceiver,new IntentFilter(Intent.ACTION_SCREEN_OFF));
-  uiPulse=SystemClock.elapsedRealtime();main.post(pulse);
   Shizuku.addBinderDeadListener(dead);Shizuku.addBinderReceivedListenerSticky(received);
   bindBackend();
  }
@@ -172,7 +171,7 @@ public final class OverlayService extends Service {
   ITouch r=remote;if(r==null){engineStatus="等待 Shizuku";bindBackend();return;}
   preparing=true;engineStatus="准备虚拟触摸屏";final int token=++generation;
   String path=new File(getApplicationInfo().nativeLibraryDir,"libtouchmapd.so").getAbsolutePath();
-  tasks.post(()->{String result;try{result=r.prepare(path,values);}catch(Throwable e){result="ERROR "+e.getMessage();}final String res=result;
+  tasks.post(()->{String result;try{result=r.prepare(path,values,sessionOwner);}catch(Throwable e){result="ERROR "+e.getMessage();}final String res=result;
    main.post(()->{if(token!=generation||!running)return;if(!"READY".equals(res)){backendFailed(res);return;}prepared=true;tasks.removeCallbacks(heartbeat);tasks.post(heartbeat);findVirtual(token,SystemClock.elapsedRealtime()+4000);});});
  }
  void findVirtual(int token,long until){
@@ -218,5 +217,5 @@ public final class OverlayService extends Service {
   if(!running)return;setWanted(false);stopBackend();engineStatus=message.replaceFirst("^ERROR ","");record(engineStatus);mode="settings";render();toast(engineStatus);
  }
  void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
- @Override public void onDestroy(){running=false;wanted=false;main.removeCallbacks(pulse);main.removeCallbacks(retryBind);stopBackend();try{unregisterReceiver(screenReceiver);}catch(Exception ignored){}main.removeCallbacks(rotate);if(displays!=null)displays.unregisterDisplayListener(displayListener);remove();Shizuku.removeBinderDeadListener(dead);Shizuku.removeBinderReceivedListener(received);if(bound&&tasks!=null)tasks.post(()->{try{Shizuku.unbindUserService(args,conn,true);}catch(Throwable ignored){}});remote=null;if(worker!=null)worker.quitSafely();super.onDestroy();}
+ @Override public void onDestroy(){running=false;wanted=false;main.removeCallbacks(retryBind);stopBackend();try{unregisterReceiver(screenReceiver);}catch(Exception ignored){}main.removeCallbacks(rotate);if(displays!=null)displays.unregisterDisplayListener(displayListener);remove();Shizuku.removeBinderDeadListener(dead);Shizuku.removeBinderReceivedListener(received);if(bound&&tasks!=null)tasks.post(()->{try{Shizuku.unbindUserService(args,conn,true);}catch(Throwable ignored){}});remote=null;if(worker!=null)worker.quitSafely();super.onDestroy();}
 }

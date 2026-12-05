@@ -48,6 +48,11 @@ int main(int argc,char**argv){if(argc!=2)return 2;try{
   send(source.fd,{a(ABS_MT_SLOT,1),a(ABS_MT_TRACKING_ID,11),a(ABS_MT_POSITION_X,650),a(ABS_MT_POSITION_Y,600),syn()});sink.consume(output.fd);
   send(source.fd,{a(ABS_MT_SLOT,2),a(ABS_MT_TRACKING_ID,12),a(ABS_MT_POSITION_X,800),a(ABS_MT_POSITION_Y,200),syn()});sink.consume(output.fd);require(sink.s[2].id==12&&sink.s[2].x==500&&sink.s[2].y==1500,"mapped down");
   for(int i=1;i<=100;i++){if(i%10==0)child.command("H");send(source.fd,{a(ABS_MT_SLOT,0),a(ABS_MT_POSITION_X,200+i),a(ABS_MT_SLOT,1),a(ABS_MT_POSITION_Y,600+i),a(ABS_MT_SLOT,2),a(ABS_MT_POSITION_Y,200-i),syn()});sink.consume(output.fd);require(sink.s[0].id==10&&sink.s[0].x==200+i&&sink.s[0].y==1300&&sink.s[1].id==11&&sink.s[1].x==650&&sink.s[1].y==600+i&&sink.s[2].id==12&&sink.s[2].x==500&&sink.s[2].y==1500-i,"three finger frame");}
+  // Simulate a busy controller: v2.0 would have stopped after four seconds.
+  child.command("H");std::this_thread::sleep_for(std::chrono::milliseconds(5500));
+  send(source.fd,{a(ABS_MT_SLOT,0),a(ABS_MT_POSITION_X,351),a(ABS_MT_SLOT,1),a(ABS_MT_POSITION_Y,751),a(ABS_MT_SLOT,2),a(ABS_MT_POSITION_Y,80),syn()});
+  sink.consume(output.fd);require(sink.s[0].id==10&&sink.s[0].x==351&&sink.s[1].id==11&&sink.s[1].y==751&&sink.s[2].id==12&&sink.s[2].y==1380,"survive 5.5s control scheduling delay without contact loss");
+  child.command("H");
   require(!pending(physical.fd,10),"physical observer must not get grabbed events");
   send(source.fd,{a(ABS_MT_TRACKING_ID,-1),syn()});sink.consume(output.fd);require(sink.s[2].id==-1&&sink.s[0].id==10&&sink.s[1].id==11,"mapped release preserves other contacts");
   send(source.fd,{a(ABS_MT_SLOT,0),a(ABS_MT_TRACKING_ID,-1),a(ABS_MT_SLOT,1),a(ABS_MT_TRACKING_ID,-1),k(0),syn()});sink.consume(output.fd);
@@ -62,5 +67,12 @@ int main(int argc,char**argv){if(argc!=2)return 2;try{
   send(source.fd,{k(1),a(ABS_MT_SLOT,0),a(ABS_MT_TRACKING_ID,21),a(ABS_MT_POSITION_X,400),a(ABS_MT_POSITION_Y,1000),syn()});require(pending(physical.fd,1000),"physical restored after lease timeout");
   send(source.fd,{a(ABS_MT_TRACKING_ID,-1),k(0),syn()});
  }
- ioctl(source.fd,UI_DEV_DESTROY);std::cout<<"PASS: real Linux uinput + evdev grab; 100 three-finger frames, preserved IDs/pressure, normal release and watchdog fail-open.\n";return 0;
+ {
+  Child child(argv[1]);child.expect("READY");Fd output(find("TouchMap virtual touch"));child.command("G");child.expect("ACTIVE");child.command("C");child.expect("OK");
+  // Real controller exit closes the command pipe, independent of heartbeat timeout.
+  close(child.in.fd);child.in.fd=-1;child.waitExit();
+  drain(physical.fd);send(source.fd,{k(1),a(ABS_MT_SLOT,0),a(ABS_MT_TRACKING_ID,22),a(ABS_MT_POSITION_X,420),a(ABS_MT_POSITION_Y,1000),syn()});require(pending(physical.fd,1000),"physical restored on controller pipe loss");drain(physical.fd);
+  send(source.fd,{a(ABS_MT_TRACKING_ID,-1),k(0),syn()});
+ }
+ ioctl(source.fd,UI_DEV_DESTROY);std::cout<<"PASS: real Linux uinput + evdev grab; 100 three-finger frames, preserved IDs/pressure, normal release, 5.5s confirmed heartbeat delay, controller pipe loss and watchdog fail-open.\n";return 0;
  }catch(const std::exception&e){std::cerr<<"FAIL: "<<e.what()<<"\n";return 1;}}

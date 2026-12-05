@@ -17,6 +17,8 @@
 using namespace tmapping;
 using Clock=std::chrono::steady_clock;
 constexpr const char* VNAME="TouchMap virtual touch";
+constexpr auto ACTIVE_LEASE=std::chrono::seconds(12);
+constexpr auto TRIAL_LEASE=std::chrono::seconds(4);
 struct FD{int f=-1;explicit FD(int x=-1):f(x){}~FD(){if(f>=0)close(f);}FD(const FD&)=delete;FD& operator=(const FD&)=delete;};
 template<size_t N> bool bit(const std::array<unsigned char,N>& a,unsigned c){return c/8<N&&(a[c/8]&(1u<<(c%8)));}
 struct Device{
@@ -71,9 +73,21 @@ bool parse(std::istream& in,Mapping& m){return bool(in>>m.w>>m.h>>m.rot>>m.l>>m.
 bool forward(int u,Device& d,const std::vector<input_event>& frame,std::vector<input_event>& filtered){
  filtered.clear();
  for(const auto &e:frame){if(e.type==EV_SYN||(e.type==EV_ABS&&allowedAbs(e.code)&&bit(d.abs,e.code))||(e.type==EV_KEY&&allowedKey(e.code)&&bit(d.keys,e.code)))filtered.push_back(e);}
- if(filtered.empty())return true;const size_t size=filtered.size()*sizeof(input_event);ssize_t written;
- do{written=write(u,filtered.data(),size);}while(written<0&&errno==EINTR);
- return written==ssize_t(size);
+ if(filtered.empty())return true;
+ const size_t size=filtered.size()*sizeof(input_event);size_t done=0;
+ auto deadline=Clock::now()+std::chrono::milliseconds(100);
+ const char* bytes=reinterpret_cast<const char*>(filtered.data());
+ while(done<size){
+  ssize_t z=write(u,bytes+done,size-done);
+  if(z>0){if(z%sizeof(input_event))return false;done+=size_t(z);continue;}
+  if(z<0&&errno==EINTR){if(Clock::now()>=deadline)return false;continue;}
+  if(z<0&&(errno==EAGAIN||errno==EWOULDBLOCK)){
+   auto left=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-Clock::now()).count();if(left<=0)return false;
+   pollfd p{u,POLLOUT,0};int n=poll(&p,1,int(left));if(n<0&&errno==EINTR)continue;if(n<=0||(p.revents&(POLLERR|POLLHUP|POLLNVAL)))return false;continue;
+  }
+  return false;
+ }
+ return true;
 }
 int run(Mapping mapping){
  std::string error;auto d=source(mapping,error);if(!d){say("ERROR "+error);return 1;}
@@ -88,7 +102,7 @@ int run(Mapping mapping){
  say("READY");
  std::string commands;
  while(true){
-  auto now=Clock::now();if(now>lease||now>trial){say("ERROR 安全超时，已恢复原触摸屏");return 1;}
+  auto now=Clock::now();if(now>trial){say("ERROR 安全试运行超时，已恢复原触摸屏");return 1;}
   pollfd p[2]={{STDIN_FILENO,POLLIN,0},{grab.held?d->fd.f:-1,POLLIN,0}};
   int r=poll(p,2,100);if(r<0){if(errno==EINTR)continue;return 1;}
   if(p[0].revents&(POLLHUP|POLLERR|POLLNVAL))return 0;
@@ -97,7 +111,7 @@ int run(Mapping mapping){
    size_t end;while((end=commands.find('\n'))!=std::string::npos){
     std::string line=commands.substr(0,end);commands.erase(0,end+1);std::istringstream in(line);char c=0;in>>c;
     if(c=='S')return 0;
-    if(c=='H'){lease=Clock::now()+std::chrono::seconds(grab.held?4:12);continue;}
+    if(c=='H'){if(Clock::now()>trial){say("ERROR 安全试运行超时，已恢复原触摸屏");return 1;}lease=Clock::now()+(grab.held&&!confirmed?TRIAL_LEASE:ACTIVE_LEASE);continue;}
     if(c=='G'&&!grab.held){
      if(!idle(*d)||!drain(d->fd.f)){say("ERROR 请先松开所有手指");return 1;}
      if(ioctl(d->fd.f,EVIOCGRAB,1)<0){say("ERROR 独占触摸设备失败，系统不允许此操作");return 1;}grab.held=true;
@@ -109,14 +123,15 @@ int run(Mapping mapping){
      // Align virtual device's selected MT slot with the source's current slot.
      input_event init[]={event(EV_ABS,ABS_MT_SLOT,sl.value),event(EV_SYN,SYN_REPORT,0)};
      if(write(u.f,init,sizeof(init))!=ssize_t(sizeof(init))){say("ERROR 初始化虚拟触摸失败");return 1;}
-     rem.map=mapping;rem.map.enabled=false;trial=Clock::now()+std::chrono::seconds(10);lease=Clock::now()+std::chrono::seconds(4);say("ACTIVE");continue;
+     rem.map=mapping;rem.map.enabled=false;trial=Clock::now()+std::chrono::seconds(10);lease=Clock::now()+TRIAL_LEASE;say("ACTIVE");continue;
     }
-    if(c=='C'&&grab.held&&!confirmed){confirmed=true;trial=Clock::time_point::max();rem.map.enabled=true;say("OK");continue;}
+    if(c=='C'&&grab.held&&!confirmed){if(Clock::now()>trial){say("ERROR 安全试运行超时，已恢复原触摸屏");return 1;}confirmed=true;trial=Clock::time_point::max();lease=Clock::now()+ACTIVE_LEASE;rem.map.enabled=true;say("OK");continue;}
     if(c=='P'&&confirmed){rem.map.enabled=false;say("OK");continue;}
     if(c=='U'&&confirmed){Mapping next;if(!parse(in,next)){say("ERROR 映射参数无效");return 1;}next.enabled=true;rem.map=next;say("OK");continue;}
     say("ERROR 控制指令状态错误");return 1;
    }
   }
+  if(Clock::now()>lease||Clock::now()>trial){say("ERROR 控制心跳超时，已恢复原触摸屏");return 1;}
   if(p[1].revents&(POLLHUP|POLLERR|POLLNVAL)){say("ERROR 实体触摸设备断开");return 1;}
   if(grab.held&&(p[1].revents&POLLIN)){
    input_event es[128];
