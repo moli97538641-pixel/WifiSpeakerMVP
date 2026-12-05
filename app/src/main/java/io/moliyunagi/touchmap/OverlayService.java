@@ -22,7 +22,7 @@ public final class OverlayService extends Service {
  volatile boolean prepared=false;
  volatile int generation=0,virtualId=-1;
  String engineStatus="未启用";
- int reconnectAttempts=0;
+ int reconnectAttempts=0, recoveryAttempts=0;
  static final String RESUME="resume_mapping";
  volatile long uiPulse=0;
  final Runnable pulse=new Runnable(){public void run(){if(!running)return;uiPulse=SystemClock.elapsedRealtime();main.postDelayed(this,500);}};
@@ -44,10 +44,10 @@ public final class OverlayService extends Service {
   if(SystemClock.elapsedRealtime()-uiPulse>3000){main.post(()->{if(token==generation)backendFailed("界面长时间无响应，已安全释放触控");});return;}
   PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);
   if(pm==null||!pm.isInteractive()){if(r!=null)call(r,"S");main.post(()->{if(token==generation){setWanted(false);stopBackend();mode="show";render();}});return;}
-  if(virtualId>=0){InputDevice d=InputDevice.getDevice(virtualId);if(d==null||!"TouchMap virtual touch".equals(d.getName())){main.post(()->{if(token==generation)backendFailed("虚拟触摸屏已断开");});return;}}
+  if(virtualId>=0){InputDevice d=InputDevice.getDevice(virtualId);if(d==null||!"TouchMap virtual touch".equals(d.getName())){main.post(()->{if(token==generation)recoverBackend("转发进程已结束：虚拟触摸屏已断开");});return;}}
   String result=r==null?"ERROR Shizuku 连接断开":call(r,"H");
   if(!running||token!=generation||!prepared)return;
-  if(!"OK".equals(result)){main.post(()->{if(token==generation)backendFailed(result);});return;}
+  if(!"OK".equals(result)){main.post(()->{if(token==generation)recoverBackend(result);});return;}
   tasks.postDelayed(this,800);
  }};
  final Shizuku.OnBinderDeadListener dead=()->main.post(()->{if(!running)return;boolean resume=wanted;remote=null;bound=false;stopBackend();wanted=resume;engineStatus="Shizuku 已断开";record(engineStatus);mode="show";render();scheduleReconnect();});
@@ -71,7 +71,7 @@ public final class OverlayService extends Service {
  }
  @Override public int onStartCommand(Intent i,int flags,int id){String a=i==null?"show":i.getAction();if("stop".equals(a)){setWanted(false);stopSelf();return START_NOT_STICKY;}if(!android.provider.Settings.canDrawOverlays(this)){stopSelf();return START_NOT_STICKY;}
   if("reload".equals(a)){render();if(engineActive&&"show".equals(mode))updateBackend();return START_STICKY;}
-  if("show".equals(a)&&i!=null){setWanted(true);mode="show";render();if(unlocked())beginBackend();}
+  if("show".equals(a)&&i!=null){recoveryAttempts=0;setWanted(true);mode="show";render();if(unlocked())beginBackend();}
   else if("target".equals(a)||"key".equals(a)||"settings".equals(a)){openMode(a);}
   else{mode="show";wanted=cfg.p.getBoolean(RESUME,false);if(wanted&&!unlocked())setWanted(false);if(wanted){engineStatus="正在恢复映射";record("系统重建前台服务");}render();if(wanted)main.postDelayed(()->{if(running&&wanted&&"show".equals(mode)&&unlocked())beginBackend();},600);}
   return START_STICKY;}
@@ -141,7 +141,7 @@ public final class OverlayService extends Service {
   FrameLayout previewBox=new FrameLayout(this);left.addView(previewBox,new LinearLayout.LayoutParams(-1,cfg.dp(124)));
   TextView preview=new TextView(this);preview.setText("●");preview.setTextColor(Color.WHITE);preview.setGravity(Gravity.CENTER);GradientDrawable bg=new GradientDrawable();bg.setShape(GradientDrawable.OVAL);bg.setColor(0xff1768c4);preview.setBackground(bg);preview.setAlpha(cfg.get("alpha",65)/100f);int d=cfg.dp(cfg.get("size",48));previewBox.addView(preview,new FrameLayout.LayoutParams(d,d,Gravity.CENTER));
   panelSlider(right,"size","按键大小",24,120,48," dp",preview);panelSlider(right,"alpha","不透明度",10,100,65,"%",preview);
-  panelButton(right,"启用 / 完成设置",()->{if(!cfg.configured()){toast("请先设置目标位置");return;}setWanted(true);mode="show";render();if(engineActive)updateBackend();else beginBackend();});
+  panelButton(right,"启用 / 完成设置",()->{if(!cfg.configured()){toast("请先设置目标位置");return;}recoveryAttempts=0;setWanted(true);mode="show";render();if(engineActive)updateBackend();else beginBackend();});
   panelButton(right,"关闭映射",()->{setWanted(false);stopBackend();mode="show";render();});
   panelButton(right,"停止悬浮映射",()->{setWanted(false);stopSelf();});
   int width=Math.min(s.x-cfg.dp(32),cfg.dp(landscape?560:340));int height=Math.min(s.y-cfg.dp(56),cfg.dp(landscape?300:480));
@@ -206,6 +206,13 @@ public final class OverlayService extends Service {
  void stopBackend(){
   ++generation;if(tasks!=null)tasks.removeCallbacks(heartbeat);prepared=false;preparing=false;trialActive=false;engineActive=false;virtualId=-1;engineStatus="未启用";ITouch r=remote;
   if(r!=null&&tasks!=null)tasks.post(()->call(r,"S"));
+ }
+ void recoverBackend(String message){
+  // Only retry a previously confirmed session once after process loss.
+  // Never retry a failed trial, invalid configuration or input corruption.
+  if(!running||!engineActive||!wanted||!unlocked()||recoveryAttempts>=1||!(message.contains("转发进程已结束")||message.contains("连接断开")||message.contains("Broken pipe"))){backendFailed(message);return;}
+  recoveryAttempts++;stopBackend();engineStatus="转发进程退出，正在恢复";record(message);mode="show";render();
+  final int token=generation;main.postDelayed(()->{if(running&&token==generation&&wanted&&"show".equals(mode))beginBackend();},1200);
  }
  void backendFailed(String message){
   if(!running)return;setWanted(false);stopBackend();engineStatus=message.replaceFirst("^ERROR ","");record(engineStatus);mode="settings";render();toast(engineStatus);
