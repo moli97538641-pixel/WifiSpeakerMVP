@@ -13,7 +13,7 @@ import rikka.shizuku.Shizuku;
 public final class OverlayService extends Service {
  static volatile boolean running;
  WindowManager wm;Config cfg;View overlay,gear;DisplayManager displays;String lastScreen="";
- final Runnable rotate=()->{String sig=screenSignature();if(!sig.equals(lastScreen)){if("target".equals(mode)||"key".equals(mode))mode="settings";render();}};
+ final Runnable rotate=()->{String sig=screenSignature();if(!sig.equals(lastScreen)){if("target".equals(this.mode)||"key".equals(this.mode))this.mode="settings";render();}};
  final DisplayManager.DisplayListener displayListener=new DisplayManager.DisplayListener(){public void onDisplayAdded(int id){}public void onDisplayRemoved(int id){}public void onDisplayChanged(int id){if(id==Display.DEFAULT_DISPLAY){main.removeCallbacks(rotate);main.postDelayed(rotate,100);}}};String mode="show";boolean bound;volatile ITouch remote;HandlerThread worker;Handler tasks;
  final Handler main=new Handler(Looper.getMainLooper());
  Shizuku.UserServiceArgs args;
