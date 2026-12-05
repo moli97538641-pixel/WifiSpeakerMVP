@@ -25,10 +25,11 @@ public final class MainActivity extends Activity {
   button(root,"设置被点击位置",()->start("target",true));button(root,"设置悬浮按键位置",()->start("key",true));
   sizeText=label(root,"");size=slider(root,96,(v)->{cfg.set("size",24+v);updateLabels();reload();});
   alphaText=label(root,"");alpha=slider(root,90,(v)->{cfg.set("alpha",10+v);updateLabels();reload();});
-  button(root,"启用映射",()->{if(!cfg.configured()){toast("请先设置本方向的被点击位置");return;}start("show",true);});
+  button(root,"启动悬浮映射",()->start("show",true));
+  button(root,"打开悬浮设置",()->start("settings",true));
   button(root,"停止映射",()->{stopService(new Intent(this,OverlayService.class));refresh();});
   button(root,"后台运行设置",()->{try{PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);if(pm.isIgnoringBatteryOptimizations(getPackageName()))startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));else startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,Uri.parse("package:"+getPackageName())));}catch(Exception e){startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName())));}});
-  label(root,"横屏和竖屏分别保存位置、大小、透明度。运行时旋转屏幕自动切换。点击悬浮键立即触发一次，不支持同时模拟多指。");
+  label(root,"启动后，点屏幕上的齿轮即可在当前应用内设置。横竖屏独立保存，未配置的方向也会显示设置入口。");
   Shizuku.addRequestPermissionResultListener(permission);Shizuku.addBinderReceivedListenerSticky(received);Shizuku.addBinderDeadListener(dead);
   if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},2);
  }
