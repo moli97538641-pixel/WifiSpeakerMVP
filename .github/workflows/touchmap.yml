@@ -1,7 +1,7 @@
-name: Build TouchMap APK
+name: Build TouchMap compatibility probe
 on:
   push:
-    branches: [touchmap-apk-build]
+    branches: [touchmap-probe]
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,9 +21,9 @@ jobs:
         with:
           packages: "platform-tools platforms;android-35 build-tools;35.0.0"
       - run: gradle --no-daemon :app:assembleDebug
-      - run: cp app/build/outputs/apk/debug/app-debug.apk TouchMap-v1.1.apk
+      - run: cp app/build/outputs/apk/debug/app-debug.apk TouchMap-probe.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: TouchMap-v1.1
-          path: TouchMap-v1.1.apk
+          name: TouchMap-probe
+          path: TouchMap-probe.apk
           if-no-files-found: error
