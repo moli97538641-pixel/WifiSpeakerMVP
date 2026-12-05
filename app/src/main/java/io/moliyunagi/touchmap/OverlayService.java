@@ -18,16 +18,45 @@ public final class OverlayService extends Service {
  final DisplayManager.DisplayListener displayListener=new DisplayManager.DisplayListener(){public void onDisplayAdded(int id){}public void onDisplayRemoved(int id){}public void onDisplayChanged(int id){if(id==Display.DEFAULT_DISPLAY){main.removeCallbacks(rotate);main.postDelayed(rotate,100);}}};String mode="show";boolean bound;volatile ITouch remote;HandlerThread worker;Handler tasks;
  final Handler main=new Handler(Looper.getMainLooper());
  Shizuku.UserServiceArgs args;
- boolean wanted=false,prepared=false,engineActive=false,preparing=false,trialActive=false;
- int generation=0,virtualId=-1;String engineStatus="未启用";
- final BroadcastReceiver screenReceiver=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){if(Intent.ACTION_SCREEN_OFF.equals(i.getAction())){wanted=false;stopBackend();mode="show";render();}}};
- final Runnable heartbeat=new Runnable(){public void run(){if(!running||!prepared)return;
- if(virtualId>=0){InputDevice d=InputDevice.getDevice(virtualId);if(d==null||!"TouchMap virtual touch".equals(d.getName())){backendFailed("虚拟触摸屏已断开");return;}}
- PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);if(pm!=null&&!pm.isInteractive()){wanted=false;stopBackend();mode="show";render();return;}
- final int token=generation;ITouch r=remote;if(r==null){backendFailed("Shizuku 连接断开");return;}tasks.post(()->{String result=call(r,"H");main.post(()->{if(token!=generation||!prepared)return;if(!"OK".equals(result)){backendFailed(result);return;}main.postDelayed(this,900);});});}};
-
- final Shizuku.OnBinderDeadListener dead=()->main.post(()->{remote=null;bound=false;toast("Shizuku 已断开，请重新启动");stopSelf();});
- final ServiceConnection conn=new ServiceConnection(){public void onServiceConnected(ComponentName n,IBinder b){remote=ITouch.Stub.asInterface(b);main.post(()->{if(running&&wanted&&"show".equals(mode))beginBackend();});}public void onServiceDisconnected(ComponentName n){remote=null;main.post(()->{if(running)backendFailed("Shizuku 转发服务断开");});}};
+ boolean wanted=false,engineActive=false,preparing=false,trialActive=false;
+ volatile boolean prepared=false;
+ volatile int generation=0,virtualId=-1;
+ String engineStatus="未启用";
+ int reconnectAttempts=0;
+ static final String RESUME="resume_mapping";
+ volatile long uiPulse=0;
+ final Runnable pulse=new Runnable(){public void run(){if(!running)return;uiPulse=SystemClock.elapsedRealtime();main.postDelayed(this,500);}};
+ final Runnable retryBind=()->{if(running&&wanted&&remote==null)bindBackend();};
+ final Shizuku.OnBinderReceivedListener received=()->main.post(()->{if(running&&remote==null&&!bound){reconnectAttempts=0;bindBackend();}});
+ void setWanted(boolean value){wanted=value;cfg.p.edit().putBoolean(RESUME,value).commit();}
+ boolean unlocked(){PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);KeyguardManager km=(KeyguardManager)getSystemService(KEYGUARD_SERVICE);return pm!=null&&pm.isInteractive()&&(km==null||!km.isKeyguardLocked());}
+ void record(String reason){cfg.p.edit().putString("last_backend_event",reason).apply();}
+ String lastExit(){
+  if(Build.VERSION.SDK_INT<30)return "";
+  try{ActivityManager am=(ActivityManager)getSystemService(ACTIVITY_SERVICE);java.util.List<ApplicationExitInfo> es=am.getHistoricalProcessExitReasons(getPackageName(),0,5);for(ApplicationExitInfo e:es){if(!getPackageName().equals(e.getProcessName()))continue;String r=e.getReason()==ApplicationExitInfo.REASON_LOW_MEMORY?"系统低内存回收":e.getReason()==ApplicationExitInfo.REASON_ANR?"应用无响应":e.getReason()==ApplicationExitInfo.REASON_CRASH?"应用崩溃":("原因代码 "+e.getReason());return r+"（"+new java.text.SimpleDateFormat("MM-dd HH:mm",java.util.Locale.CHINA).format(new java.util.Date(e.getTimestamp()))+"）";}}catch(Throwable ignored){}return "";
+ }
+ final BroadcastReceiver screenReceiver=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){if(Intent.ACTION_SCREEN_OFF.equals(i.getAction())){setWanted(false);stopBackend();mode="show";render();}}};
+ final Runnable heartbeat=new Runnable(){public void run(){
+  if(!running||!prepared)return;
+  int token=generation;ITouch r=remote;
+  // Control heartbeats run on the worker, not in the UI message queue.
+  // A genuinely stalled UI still releases the physical input device.
+  if(SystemClock.elapsedRealtime()-uiPulse>3000){main.post(()->{if(token==generation)backendFailed("界面长时间无响应，已安全释放触控");});return;}
+  PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);
+  if(pm==null||!pm.isInteractive()){if(r!=null)call(r,"S");main.post(()->{if(token==generation){setWanted(false);stopBackend();mode="show";render();}});return;}
+  if(virtualId>=0){InputDevice d=InputDevice.getDevice(virtualId);if(d==null||!"TouchMap virtual touch".equals(d.getName())){main.post(()->{if(token==generation)backendFailed("虚拟触摸屏已断开");});return;}}
+  String result=r==null?"ERROR Shizuku 连接断开":call(r,"H");
+  if(!running||token!=generation||!prepared)return;
+  if(!"OK".equals(result)){main.post(()->{if(token==generation)backendFailed(result);});return;}
+  tasks.postDelayed(this,800);
+ }};
+ final Shizuku.OnBinderDeadListener dead=()->main.post(()->{if(!running)return;boolean resume=wanted;remote=null;bound=false;stopBackend();wanted=resume;engineStatus="Shizuku 已断开";record(engineStatus);mode="show";render();scheduleReconnect();});
+ final ServiceConnection conn=new ServiceConnection(){public void onServiceConnected(ComponentName n,IBinder b){remote=ITouch.Stub.asInterface(b);main.post(()->{if(!running)return;reconnectAttempts=0;main.removeCallbacks(retryBind);if(wanted&&"show".equals(mode)&&unlocked())beginBackend();});}public void onServiceDisconnected(ComponentName n){remote=null;main.post(()->{if(!running)return;boolean resume=wanted;try{if(bound)Shizuku.unbindUserService(args,this,false);}catch(Throwable ignored){}bound=false;stopBackend();wanted=resume;engineStatus="转发服务断开，尝试恢复";record(engineStatus);mode="show";render();scheduleReconnect();});}};
+ void scheduleReconnect(){main.removeCallbacks(retryBind);if(running&&wanted&&reconnectAttempts<3){long delay=1000L<<reconnectAttempts++;main.postDelayed(retryBind,delay);}}
+ void bindBackend(){
+  if(!running||bound||remote!=null)return;
+  try{if(!Shizuku.pingBinder()||Shizuku.checkSelfPermission()!=android.content.pm.PackageManager.PERMISSION_GRANTED){scheduleReconnect();return;}Shizuku.bindUserService(args,conn);bound=true;}catch(Throwable e){bound=false;record("连接失败："+e.getMessage());scheduleReconnect();}
+ }
  @Override public void onCreate(){super.onCreate();running=true;cfg=new Config(this);wm=(WindowManager)getSystemService(WINDOW_SERVICE);worker=new HandlerThread("TouchMap-input",android.os.Process.THREAD_PRIORITY_DISPLAY);worker.start();tasks=new Handler(worker.getLooper());
   NotificationManager nm=getSystemService(NotificationManager.class);nm.createNotificationChannel(new NotificationChannel("mapping","触控映射",NotificationManager.IMPORTANCE_LOW));
   PendingIntent open=PendingIntent.getService(this,1,new Intent(this,OverlayService.class).setAction("settings"),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
@@ -36,14 +65,15 @@ public final class OverlayService extends Service {
   args=new Shizuku.UserServiceArgs(new ComponentName(this,Injector.class)).processNameSuffix("injector").daemon(false).version(4);
   displays=(DisplayManager)getSystemService(DISPLAY_SERVICE);displays.registerDisplayListener(displayListener,main);
   if(Build.VERSION.SDK_INT>=33)registerReceiver(screenReceiver,new IntentFilter(Intent.ACTION_SCREEN_OFF),Context.RECEIVER_NOT_EXPORTED);else registerReceiver(screenReceiver,new IntentFilter(Intent.ACTION_SCREEN_OFF));
-  Shizuku.addBinderDeadListener(dead);
-  try{Shizuku.bindUserService(args,conn);bound=true;}catch(Throwable e){toast("触控服务启动失败");stopSelf();}
+  uiPulse=SystemClock.elapsedRealtime();main.post(pulse);
+  Shizuku.addBinderDeadListener(dead);Shizuku.addBinderReceivedListenerSticky(received);
+  bindBackend();
  }
- @Override public int onStartCommand(Intent i,int flags,int id){String a=i==null?"show":i.getAction();if("stop".equals(a)){stopSelf();return START_NOT_STICKY;}if(!android.provider.Settings.canDrawOverlays(this)){stopSelf();return START_NOT_STICKY;}
+ @Override public int onStartCommand(Intent i,int flags,int id){String a=i==null?"show":i.getAction();if("stop".equals(a)){setWanted(false);stopSelf();return START_NOT_STICKY;}if(!android.provider.Settings.canDrawOverlays(this)){stopSelf();return START_NOT_STICKY;}
   if("reload".equals(a)){render();if(engineActive&&"show".equals(mode))updateBackend();return START_STICKY;}
-  if("show".equals(a)&&i!=null){wanted=true;mode="show";render();beginBackend();}
+  if("show".equals(a)&&i!=null){setWanted(true);mode="show";render();if(unlocked())beginBackend();}
   else if("target".equals(a)||"key".equals(a)||"settings".equals(a)){openMode(a);}
-  else{mode="show";render();}
+  else{mode="show";wanted=cfg.p.getBoolean(RESUME,false);if(wanted&&!unlocked())setWanted(false);if(wanted){engineStatus="正在恢复映射";record("系统重建前台服务");}render();if(wanted)main.postDelayed(()->{if(running&&wanted&&"show".equals(mode)&&unlocked())beginBackend();},600);}
   return START_STICKY;}
  @Override public IBinder onBind(Intent i){return null;}
  @Override public void onConfigurationChanged(Configuration c){super.onConfigurationChanged(c);main.removeCallbacks(rotate);main.postDelayed(rotate,100);}
@@ -103,6 +133,7 @@ public final class OverlayService extends Service {
   LinearLayout body=new LinearLayout(this);body.setOrientation(1);body.setPadding(cfg.dp(12),cfg.dp(8),cfg.dp(12),cfg.dp(8));scroll.addView(body);
   TextView title=panelText(body,(landscape?"横屏":"竖屏")+" · 悬浮设置");title.setTextSize(18);title.setGravity(Gravity.CENTER);
   panelText(body,(cfg.configured()?"目标已设置":"尚未设置目标位置")+" · "+engineStatus);
+  String exit=lastExit(),event=cfg.p.getString("last_backend_event","");if(!exit.isEmpty())panelText(body,"上次进程退出："+exit);if(!event.isEmpty())panelText(body,"最近转发状态："+event);
   LinearLayout columns=new LinearLayout(this);columns.setOrientation(landscape?0:1);body.addView(columns,new LinearLayout.LayoutParams(-1,-2));
   LinearLayout left=new LinearLayout(this);left.setOrientation(1);LinearLayout right=new LinearLayout(this);right.setOrientation(1);
   if(landscape){columns.addView(left,new LinearLayout.LayoutParams(0,-2,1));columns.addView(right,new LinearLayout.LayoutParams(0,-2,1));}else{columns.addView(left,new LinearLayout.LayoutParams(-1,-2));columns.addView(right,new LinearLayout.LayoutParams(-1,-2));}
@@ -110,9 +141,9 @@ public final class OverlayService extends Service {
   FrameLayout previewBox=new FrameLayout(this);left.addView(previewBox,new LinearLayout.LayoutParams(-1,cfg.dp(124)));
   TextView preview=new TextView(this);preview.setText("●");preview.setTextColor(Color.WHITE);preview.setGravity(Gravity.CENTER);GradientDrawable bg=new GradientDrawable();bg.setShape(GradientDrawable.OVAL);bg.setColor(0xff1768c4);preview.setBackground(bg);preview.setAlpha(cfg.get("alpha",65)/100f);int d=cfg.dp(cfg.get("size",48));previewBox.addView(preview,new FrameLayout.LayoutParams(d,d,Gravity.CENTER));
   panelSlider(right,"size","按键大小",24,120,48," dp",preview);panelSlider(right,"alpha","不透明度",10,100,65,"%",preview);
-  panelButton(right,"启用 / 完成设置",()->{if(!cfg.configured()){toast("请先设置目标位置");return;}wanted=true;mode="show";render();if(engineActive)updateBackend();else beginBackend();});
-  panelButton(right,"关闭映射",()->{wanted=false;stopBackend();mode="show";render();});
-  panelButton(right,"停止悬浮映射",this::stopSelf);
+  panelButton(right,"启用 / 完成设置",()->{if(!cfg.configured()){toast("请先设置目标位置");return;}setWanted(true);mode="show";render();if(engineActive)updateBackend();else beginBackend();});
+  panelButton(right,"关闭映射",()->{setWanted(false);stopBackend();mode="show";render();});
+  panelButton(right,"停止悬浮映射",()->{setWanted(false);stopSelf();});
   int width=Math.min(s.x-cfg.dp(32),cfg.dp(landscape?560:340));int height=Math.min(s.y-cfg.dp(56),cfg.dp(landscape?300:480));
   WindowManager.LayoutParams p=params(width,height,false);p.x=(s.x-width)/2;p.y=(s.y-height)/2;overlay=scroll;wm.addView(scroll,p);
  }
@@ -124,7 +155,7 @@ public final class OverlayService extends Service {
  }
  String configCommand(int[] values){StringBuilder b=new StringBuilder("U");for(int v:values)b.append(' ').append(v);return b.toString();}
  void openMode(String next){
-  if(preparing||trialActive){wanted=false;stopBackend();}
+  if(preparing||trialActive){setWanted(false);stopBackend();}
   else if(engineActive){ITouch r=remote;int token=generation;tasks.post(()->{String s=r==null?"ERROR 服务断开":call(r,"P");main.post(()->{if(token==generation&&!"OK".equals(s))backendFailed(s);});});}
   mode=next;render();
  }
@@ -136,13 +167,13 @@ public final class OverlayService extends Service {
   if(wanted&&"show".equals(mode)&&!engineActive&&cfg.configured())main.postDelayed(()->{if(running&&wanted&&"show".equals(mode))beginBackend();},300);
  }
  void beginBackend(){
-  if(!running||preparing||engineActive||trialActive||!wanted||!"show".equals(mode))return;
+  if(!running||preparing||engineActive||trialActive||!wanted||!"show".equals(mode)||!unlocked())return;
   int[] values=paramsForBackend();if(values==null){engineStatus="未配置或位置重叠";mode="settings";render();return;}
-  ITouch r=remote;if(r==null){engineStatus="等待 Shizuku";return;}
+  ITouch r=remote;if(r==null){engineStatus="等待 Shizuku";bindBackend();return;}
   preparing=true;engineStatus="准备虚拟触摸屏";final int token=++generation;
   String path=new File(getApplicationInfo().nativeLibraryDir,"libtouchmapd.so").getAbsolutePath();
   tasks.post(()->{String result;try{result=r.prepare(path,values);}catch(Throwable e){result="ERROR "+e.getMessage();}final String res=result;
-   main.post(()->{if(token!=generation||!running)return;if(!"READY".equals(res)){backendFailed(res);return;}prepared=true;main.removeCallbacks(heartbeat);main.post(heartbeat);findVirtual(token,SystemClock.elapsedRealtime()+4000);});});
+   main.post(()->{if(token!=generation||!running)return;if(!"READY".equals(res)){backendFailed(res);return;}prepared=true;tasks.removeCallbacks(heartbeat);tasks.post(heartbeat);findVirtual(token,SystemClock.elapsedRealtime()+4000);});});
  }
  void findVirtual(int token,long until){
   if(token!=generation||!running)return;
@@ -160,7 +191,7 @@ public final class OverlayService extends Service {
   panelText(layout,preparing?"正在接管，请松开所有手指。":"请点击下方确认键。若触摸异常，不操作，10 秒内自动恢复原触摸屏。");
   Button confirm=panelButton(layout,"确认触控正常",()->{});confirm.setEnabled(!preparing);
   confirm.setOnTouchListener(new View.OnTouchListener(){boolean valid;public boolean onTouch(View v,MotionEvent e){int a=e.getActionMasked();if(a==MotionEvent.ACTION_DOWN){valid=e.getDeviceId()==virtualId;return true;}if(a==MotionEvent.ACTION_CANCEL){valid=false;return true;}if(a==MotionEvent.ACTION_UP){if(valid&&e.getDeviceId()==virtualId&&e.getX()>=0&&e.getX()<v.getWidth()&&e.getY()>=0&&e.getY()<v.getHeight()){confirm.setEnabled(false);confirmBackend();}return true;}return true;}});
-  panelButton(layout,"取消 / 恢复原触控",()->{wanted=false;stopBackend();mode="show";render();});
+  panelButton(layout,"取消 / 恢复原触控",()->{setWanted(false);stopBackend();mode="show";render();});
   int width=Math.min(s.x-cfg.dp(24),cfg.dp(380));int height=Math.min(s.y-cfg.dp(56),cfg.dp(220));
   ScrollView scroll=new ScrollView(this);scroll.addView(layout);WindowManager.LayoutParams p=params(width,height,false);p.x=(s.x-width)/2;p.y=(s.y-height)/2;overlay=scroll;wm.addView(scroll,p);
  }
@@ -173,12 +204,12 @@ public final class OverlayService extends Service {
   tasks.post(()->{String res=r==null?"ERROR Shizuku 服务断开":call(r,configCommand(values));main.post(()->{if(token==generation&&!"OK".equals(res))backendFailed(res);});});
  }
  void stopBackend(){
-  ++generation;main.removeCallbacks(heartbeat);prepared=false;preparing=false;trialActive=false;engineActive=false;virtualId=-1;engineStatus="未启用";ITouch r=remote;
+  ++generation;if(tasks!=null)tasks.removeCallbacks(heartbeat);prepared=false;preparing=false;trialActive=false;engineActive=false;virtualId=-1;engineStatus="未启用";ITouch r=remote;
   if(r!=null&&tasks!=null)tasks.post(()->call(r,"S"));
  }
  void backendFailed(String message){
-  if(!running)return;wanted=false;stopBackend();engineStatus=message.replaceFirst("^ERROR ","");mode="settings";render();toast(engineStatus);
+  if(!running)return;setWanted(false);stopBackend();engineStatus=message.replaceFirst("^ERROR ","");record(engineStatus);mode="settings";render();toast(engineStatus);
  }
  void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
- @Override public void onDestroy(){running=false;wanted=false;stopBackend();try{unregisterReceiver(screenReceiver);}catch(Exception ignored){}main.removeCallbacks(rotate);if(displays!=null)displays.unregisterDisplayListener(displayListener);remove();Shizuku.removeBinderDeadListener(dead);if(bound&&tasks!=null)tasks.post(()->{try{Shizuku.unbindUserService(args,conn,true);}catch(Throwable ignored){}});remote=null;if(worker!=null)worker.quitSafely();super.onDestroy();}
+ @Override public void onDestroy(){running=false;wanted=false;main.removeCallbacks(pulse);main.removeCallbacks(retryBind);stopBackend();try{unregisterReceiver(screenReceiver);}catch(Exception ignored){}main.removeCallbacks(rotate);if(displays!=null)displays.unregisterDisplayListener(displayListener);remove();Shizuku.removeBinderDeadListener(dead);Shizuku.removeBinderReceivedListener(received);if(bound&&tasks!=null)tasks.post(()->{try{Shizuku.unbindUserService(args,conn,true);}catch(Throwable ignored){}});remote=null;if(worker!=null)worker.quitSafely();super.onDestroy();}
 }

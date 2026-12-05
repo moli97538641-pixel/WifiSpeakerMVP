@@ -44,9 +44,9 @@ jobs:
         run: |
           unzip -t app/build/outputs/apk/debug/app-debug.apk
           unzip -l app/build/outputs/apk/debug/app-debug.apk | grep 'lib/arm64-v8a/libtouchmapd.so'
-      - run: cp app/build/outputs/apk/debug/app-debug.apk TouchMap-v2.0.apk
+      - run: cp app/build/outputs/apk/debug/app-debug.apk TouchMap-v2.1.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: TouchMap-v2.0
-          path: TouchMap-v2.0.apk
+          name: TouchMap-v2.1
+          path: TouchMap-v2.1.apk
           if-no-files-found: error

@@ -27,7 +27,7 @@ public final class MainActivity extends Activity {
   alphaText=label(root,"");alpha=slider(root,90,(v)->{cfg.set("alpha",10+v);updateLabels();reload();});
   button(root,"启动悬浮映射",()->start("show",true));
   button(root,"打开悬浮设置",()->start("settings",true));
-  button(root,"停止映射",()->{stopService(new Intent(this,OverlayService.class));refresh();});
+  button(root,"停止映射",()->{cfg.p.edit().putBoolean(OverlayService.RESUME,false).commit();stopService(new Intent(this,OverlayService.class));refresh();});
   button(root,"后台运行设置",()->{try{PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);if(pm.isIgnoringBatteryOptimizations(getPackageName()))startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));else startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,Uri.parse("package:"+getPackageName())));}catch(Exception e){startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName())));}});
   label(root,"启动后，通过悬浮齿轮配置映射。首次启用时需完成安全试运行；锁屏会释放实体触摸屏。横竖屏独立保存。");
   Shizuku.addRequestPermissionResultListener(permission);Shizuku.addBinderReceivedListenerSticky(received);Shizuku.addBinderDeadListener(dead);
@@ -39,7 +39,7 @@ public final class MainActivity extends Activity {
  void button(LinearLayout r,String s,Runnable action){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setOnClickListener(v->action.run());r.addView(b);}
  void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
  boolean ready(){try{return Shizuku.pingBinder()&&Shizuku.checkSelfPermission()==PackageManager.PERMISSION_GRANTED;}catch(Exception e){return false;}}
- void start(String mode,boolean back){if(!ready()){toast("请启动并授权 Shizuku");return;}if(!Settings.canDrawOverlays(this)){toast("请授予悬浮窗权限");return;}try{startForegroundService(new Intent(this,OverlayService.class).setAction(mode));if(back)moveTaskToBack(true);}catch(Exception e){toast("启动失败："+e.getMessage());}}
+ void start(String mode,boolean back){if(!ready()){toast("请启动并授权 Shizuku");return;}if(!Settings.canDrawOverlays(this)){toast("请授予悬浮窗权限");return;}try{startForegroundService(new Intent(this,OverlayService.class).setAction(mode));if(back){moveTaskToBack(true);finish();}}catch(Exception e){toast("启动失败："+e.getMessage());}}
  void reload(){if(OverlayService.running)start("reload",false);}
  void updateLabels(){if(sizeText==null||alphaText==null)return;sizeText.setText("按键大小："+Math.round(cfg.get("size",48))+" dp");alphaText.setText("不透明度："+Math.round(cfg.get("alpha",65))+"%");}
  void refresh(){if(status==null)return;status.setText("Shizuku："+(ready()?"已授权":"未就绪")+"　悬浮窗："+(Settings.canDrawOverlays(this)?"已授权":"未授权"));orient.setText((cfg.prefix().equals("land_")?"当前：横屏":"当前：竖屏")+" · "+(cfg.configured()?"目标已设置":"目标未设置"));loading=true;size.setProgress(Math.round(cfg.get("size",48))-24);alpha.setProgress(Math.round(cfg.get("alpha",65))-10);loading=false;updateLabels();}
